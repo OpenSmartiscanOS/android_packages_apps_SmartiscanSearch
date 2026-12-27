@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">搜索</string>
+    <style name="SearchTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:colorAccent">#5688ff</item>
+    </style>
+</resources>

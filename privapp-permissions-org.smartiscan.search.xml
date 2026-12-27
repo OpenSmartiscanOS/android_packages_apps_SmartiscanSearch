@@ -1,0 +1,5 @@
+<permissions>
+    <privapp-permissions package="org.smartiscan.search">
+        <permission name="android.permission.WRITE_SECURE_SETTINGS" />
+    </privapp-permissions>
+</permissions>
