@@ -230,7 +230,13 @@ internal class Session(private val ctx: Context, private val display: (Preferenc
                 Entry(s, str(0), str(1, 160), str(2), Intent(Intent.ACTION_VIEW)
                     .setClassName("org.smartiscan.mms", "org.smartiscan.mms.compose.ComposeActivity").putExtra("thread_id", getLong(3)))
             }
-            Source.MAIL -> Unit // P4.12
+            Source.MAIL -> if (granted("org.smartiscan.permission.READ_EMAIL_SEARCH")) {
+                read(Uri.parse("content://org.smartiscan.email.search/messages"), "_id,subject,sender") {
+                    Entry(s, str(0), str(1, 160).ifBlank { "(无主题)" }, str(2, 254),
+                        Intent(Intent.ACTION_VIEW).setClassName("org.smartiscan.email", "org.smartiscan.email.SearchResult")
+                            .putExtra("message", getLong(0)))
+                }
+            }
         }
         return Corpus(rows, if (rows.isEmpty() || !Native.ready || closed) -1 else Native.build(data.toByteArray(), mask))
     }
