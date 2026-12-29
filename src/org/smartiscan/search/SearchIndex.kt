@@ -1,9 +1,7 @@
 package org.smartiscan.search
 
-import android.Manifest
 import android.content.*
 import android.content.pm.LauncherApps
-import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.os.CancellationSignal
@@ -15,9 +13,6 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
-internal enum class Source(val title: String) {
-    APPS("应用程序"), PEOPLE("联系人"), SETTINGS("设置项"), EVENTS("日历"), NOTES("便签"), SMS("短信"), MAIL("邮件")
-}
 internal val settingsItems: Uri = Uri.parse("content://org.smartiscan.settings.search/items")
 internal fun settingIntent(id: String) = Intent(Intent.ACTION_VIEW)
     .setClassName("org.smartiscan.settings", "org.smartiscan.settings.search.SearchTargetActivity").putExtra("id", id)
@@ -32,21 +27,6 @@ internal data class Entry(val source: Source, val id: String, val title: String,
     val key get() = source.name + ":" + id
 }
 internal data class Hit(val item: Entry, val start: Int = -1, val end: Int = -1)
-internal data class Preferences(val order: List<Source>, val enabled: Int, val fuzzy: Boolean,
-    val mask: Int, val suggestions: Boolean, val history: Boolean) {
-    fun allows(s: Source) = enabled and (1 shl s.ordinal) != 0
-    companion object {
-        fun read(c: Context): Preferences {
-            val prefs = c.getSharedPreferences("scope", 0)
-            val all = Source.values().toList()
-            val order = prefs.getString("order", null)?.take(96)?.split(',')?.mapNotNull { key -> all.find { it.name == key } }.orEmpty()
-            fun on(key: String, default: Int = 1) = Settings.Secure.getInt(c.contentResolver, "smartiscan_search_$key", default) == 1
-            return Preferences((order + all).distinct(), prefs.getInt("enabled", 127), on("fuzzy_enabled", 0),
-                prefs.getInt("rules", 775) and 4095, on("app_suggestions"), on("history"))
-        }
-    }
-}
-
 private class Corpus(val rows: List<Entry>, private val handle: Int) {
     fun release() { if (handle >= 0) Native.release(handle) }
     fun match(q: String): List<Hit> {
@@ -88,8 +68,8 @@ internal class Session(private val ctx: Context, private val display: (Preferenc
     fun start() = worker.execute {
         val p = Preferences.read(ctx)
         prefs = p
-        shortcuts = ctx.getSharedPreferences("recent", 0).getString("keys", "").orEmpty().take(4096).lines().filter { it.isNotEmpty() }.take(12)
-        val sources = p.order.filter(p::allows)
+        shortcuts = Recent.update(ctx)
+        val sources = p.sources { it.accessible(ctx) }
         remaining = sources.size
         for (source in sources) loader.execute {
             val corpus = try { load(source, if (p.fuzzy) p.mask else 0) } catch (e: Exception) {
@@ -112,12 +92,13 @@ internal class Session(private val ctx: Context, private val display: (Preferenc
     }
     fun history(add: Entry? = null, remove: Entry? = null) = worker.execute {
         if (prefs?.history != true) return@execute
-        shortcuts = when {
-            add != null -> (listOf(add.key) + shortcuts).distinct().take(12)
-            remove != null -> shortcuts - remove.key
-            else -> emptyList()
+        shortcuts = Recent.update(ctx) { keys ->
+            when {
+                add != null -> listOf(add.key) + keys
+                remove != null -> keys - remove.key
+                else -> emptyList()
+            }
         }
-        ctx.getSharedPreferences("recent", 0).edit().putString("keys", shortcuts.joinToString("\n")).apply()
         if (query.isEmpty()) refresh(queryVersion)
     }
     private fun refresh(n: Int) {
@@ -188,7 +169,6 @@ internal class Session(private val ctx: Context, private val display: (Preferenc
             }
         }
         fun Cursor.str(i: Int, max: Int = 768) = getString(i).orEmpty().take(max).trim()
-        fun granted(permission: String) = ctx.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
         when (s) {
             Source.APPS -> {
                 val apps = ctx.getSystemService(LauncherApps::class.java) ?: return Corpus(emptyList(), -1)
@@ -198,7 +178,7 @@ internal class Session(private val ctx: Context, private val display: (Preferenc
                             Intent.makeMainActivity(a.componentName), a.componentName.packageName))) break
                 }
             }
-            Source.PEOPLE -> if (granted(Manifest.permission.READ_CONTACTS)) {
+            Source.PEOPLE -> {
                 val phones = HashMap<Long, String>()
                 read(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, "contact_id,data1") {
                     val id = getLong(0)
@@ -211,9 +191,10 @@ internal class Session(private val ctx: Context, private val display: (Preferenc
                 }
             }
             Source.SETTINGS -> read(settingsItems, "") {
-                Entry(s, str(0), str(1, 160), str(2), settingIntent(str(0)), getString(4), getInt(5), str(3, 256))
+                Entry(s, str(0), str(1, 160), str(2), settingIntent(str(0)), getString(4),
+                    if (str(0) in quickSettings && getInt(5) in 0..1) getInt(5) else -1, str(3, 256))
             }
-            Source.EVENTS -> if (granted(Manifest.permission.READ_CALENDAR)) read(CalendarContract.Events.CONTENT_URI,
+            Source.EVENTS -> read(CalendarContract.Events.CONTENT_URI,
                 "_id,title,description,eventLocation", "deleted=0 AND visible=1", "dtstart DESC") {
                 Entry(s, str(0), str(1, 160), str(3, 120) + " " + str(2, 610),
                     Intent(Intent.ACTION_VIEW, ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, getLong(0)))
@@ -225,12 +206,12 @@ internal class Session(private val ctx: Context, private val display: (Preferenc
                 Entry(s, str(0), str(1, 160).ifBlank { body.lineSequence().first().take(64) }, body,
                     Intent("org.smartiscan.action.SEARCH").setPackage("org.smartiscan.notes").putExtra("notes_id", getLong(0)))
             }
-            Source.SMS -> if (granted(Manifest.permission.READ_SMS)) read(Telephony.Sms.CONTENT_URI,
+            Source.SMS -> read(Telephony.Sms.CONTENT_URI,
                 "_id,address,body,thread_id", "type IN (1,2)", "date DESC") {
                 Entry(s, str(0), str(1, 160), str(2), Intent(Intent.ACTION_VIEW)
                     .setClassName("org.smartiscan.mms", "org.smartiscan.mms.compose.ComposeActivity").putExtra("thread_id", getLong(3)))
             }
-            Source.MAIL -> if (granted("org.smartiscan.permission.READ_EMAIL_SEARCH")) {
+            Source.MAIL -> {
                 read(Uri.parse("content://org.smartiscan.email.search/messages"), "_id,subject,sender") {
                     Entry(s, str(0), str(1, 160).ifBlank { "(无主题)" }, str(2, 254),
                         Intent(Intent.ACTION_VIEW).setClassName("org.smartiscan.email", "org.smartiscan.email.SearchResult")

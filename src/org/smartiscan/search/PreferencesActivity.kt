@@ -1,8 +1,6 @@
 package org.smartiscan.search
 
-import android.Manifest
 import android.app.Activity
-import android.content.pm.PackageManager
 import android.graphics.drawable.StateListDrawable
 import android.content.Context
 import android.graphics.Color
@@ -77,6 +75,7 @@ internal abstract class Options(private val heading: String) : SearchPage() {
         val token = ++epoch
         io.execute {
             val snapshot = Preferences.read(this)
+            beforePopulate()
             runOnUiThread {
                 if (isDestroyed || token != epoch) return@runOnUiThread
                 prefs = snapshot
@@ -95,6 +94,7 @@ internal abstract class Options(private val heading: String) : SearchPage() {
             }
         }
     }
+    protected open fun beforePopulate() {}
     protected abstract fun populate()
     protected fun row(view: View, side: Int = 0, top: Int = 0, height: Int = 150) {
         body.addView(view, LinearLayout.LayoutParams(-1, p(height)).apply { setMargins(p(side), p(top), p(side), 0) })
@@ -107,17 +107,12 @@ internal abstract class Options(private val heading: String) : SearchPage() {
         }
 }
 internal class ItemsActivity : Options("允许被搜索的项目") {
-    private fun permission(s: Source) = when (s) {
-        Source.PEOPLE -> Manifest.permission.READ_CONTACTS
-        Source.SMS -> Manifest.permission.READ_SMS
-        Source.EVENTS -> Manifest.permission.READ_CALENDAR
-        else -> null
-    }
-    private fun accessible(s: Source) = permission(s)?.let { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED } ?: true
+    override fun beforePopulate() { Recent.update(this) }
+
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, permissions, grants)
         val source = Source.values().getOrNull(code - 100) ?: return
-        if (accessible(source)) scope.edit().putInt("enabled", scope.getInt("enabled", 127) or (1 shl source.ordinal)).apply()
+        if (source.accessible(this)) scope.edit().putInt("enabled", scope.getInt("enabled", 127) or (1 shl source.ordinal)).apply()
         else tip("未获得读取权限，无法搜索该项目")
         render()
     }
@@ -131,7 +126,7 @@ internal class ItemsActivity : Options("允许被搜索的项目") {
             val item = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
             val mark = ImageView(this)
             fun update() {
-                val on = prefs.allows(source) && accessible(source)
+                val on = prefs.allows(source) && source.accessible(this)
                 mark.setImageDrawable(badge(on, true))
                 item.isSelected = on
                 item.contentDescription = source.title + if (on) "，已选中" else "，未选中"
@@ -141,12 +136,17 @@ internal class ItemsActivity : Options("允许被搜索的项目") {
             item.place(label(source.title, 42.5f), 138, 46, 852, 58)
             item.place(View(this).apply { setBackgroundColor(0x11000000) }, 0, 149, -1, 1)
             item.setOnClickListener {
-                if (!accessible(source)) {
-                    permission(source)?.let { requestPermissions(arrayOf(it), 100 + source.ordinal) }
+                if (!source.accessible(this)) {
+                    if (source == Source.PEOPLE || source == Source.SMS || source == Source.EVENTS) {
+                        requestPermissions(arrayOf(requireNotNull(source.permission)), 100 + source.ordinal)
+                    } else tip("未获得读取权限，无法搜索该项目")
                     return@setOnClickListener
                 }
                 prefs = prefs.copy(enabled = prefs.enabled xor (1 shl source.ordinal))
                 scope.edit().putInt("enabled", prefs.enabled).apply()
+                if (!prefs.allows(source)) io.execute {
+                    Recent.update(this) { keys -> keys.filterNot { it.startsWith(source.name + ":") } }
+                }
                 update()
             }
             val handle = ImageView(this).apply {
@@ -183,8 +183,16 @@ internal class FuzzyToneSettingsActivity : Options("拼音搜索模糊音") {
     override fun populate() {
         val master = ListItemSwitch(this).apply {
             setTitle("拼音搜索模糊音"); setChecked(prefs.fuzzy); setGroupPosition(ListItem.GroupPosition.SINGLE)
-            getSwitch().layoutParams = (getSwitch().layoutParams as ViewGroup.MarginLayoutParams).apply { rightMargin += p(30) }
-            getTitleView().apply { translationX = Design.pxF(context, 30f); setTextSize(TypedValue.COMPLEX_UNIT_PX, Design.textPx(context,45f)) }
+            getSwitch().layoutParams = (getSwitch().layoutParams as ViewGroup.MarginLayoutParams).apply {
+                // Let the title reach the switch edge without moving the switch.
+                leftMargin = 0
+                rightMargin += p(30)
+            }
+            getTitleView().apply {
+                translationX = Design.pxF(context, 30f)
+                layoutParams = layoutParams.apply { width = p(735) }
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, Design.textPx(context, 45f))
+            }
         }
         row(master, 30, 38)
         val rulesViews = rules.mapIndexed { i, rule ->

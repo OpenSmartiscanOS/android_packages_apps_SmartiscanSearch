@@ -7,7 +7,7 @@ import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Bundle
-import android.speech.*
+import android.speech.SpeechRecognizer
 import android.text.*
 import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
@@ -25,10 +25,26 @@ internal class SearchActivity : SearchPage() {
     private lateinit var list: ListView
     private lateinit var options: ImageView
     private var session: Session? = null
-    private var recognizer: SpeechRecognizer? = null
+    private var voicePermission: Boolean? = null
+    private val dictation = VoiceInput(
+        granted = { checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
+        request = { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 47) },
+        factory = { LocalSpeech(this) },
+        ready = { tip("请说话") },
+        result = { input.setText(it); input.setSelection(input.length()) },
+        typing = { failure ->
+            when (failure) {
+                VoiceInput.Failure.PERMISSION -> tip("未获得麦克风权限，请打字搜索")
+                VoiceInput.Failure.UNAVAILABLE -> tip("语音识别不可用")
+                null -> Unit
+            }
+            keyboard(true)
+        },
+    )
     private val expanded = mutableSetOf<Source>()
     private var hasVoice = false
     private var ime = false
+    private var restoreScroll: Pair<Int, Int>? = null
     private var icons = mutableMapOf<String, Drawable.ConstantState?>()
     private val entries = mutableListOf<Any>()
     private val adapter = object : BaseAdapter() {
@@ -50,10 +66,9 @@ internal class SearchActivity : SearchPage() {
     }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        if (state != null) input.setText(state.getString("q", "").take(64))
-        io.execute {
-            val available = SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
-            if (available) runOnUiThread { if (!isDestroyed) { hasVoice = true; render() } }
+        if (state != null) {
+            input.setText(state.getString("q", "").take(64))
+            input.setSelection(input.length())
         }
     }
     override fun onSaveInstanceState(state: Bundle) {
@@ -62,11 +77,21 @@ internal class SearchActivity : SearchPage() {
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        dictation.cancel()
         input.setText(""); keyboard(true)
     }
     override fun onResume() {
         super.onResume()
         reload()
+        voicePermission?.let { dictation.permission(it); voicePermission = null }
+        io.execute {
+            val available = runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(this) }.getOrDefault(false)
+            runOnUiThread {
+                if (session == null || isDestroyed) return@runOnUiThread
+                dictation.service(available)
+                if (available != hasVoice) { hasVoice = available; render() }
+            }
+        }
     }
     private fun reload() {
         session?.close()
@@ -74,8 +99,9 @@ internal class SearchActivity : SearchPage() {
         session = Session(applicationContext, ::display).also { it.start(); it.search(input.text.toString()) }
     }
     override fun onPause() {
-        recognizer?.destroy(); recognizer = null
+        dictation.pause()
         session?.close(); session = null
+        entries.clear(); adapter.notifyDataSetChanged()
         super.onPause()
     }
     private fun keyboard(show: Boolean) {
@@ -96,6 +122,9 @@ internal class SearchActivity : SearchPage() {
     override fun render() {
         val text = if (::input.isInitialized) input.text.toString() else ""
         val focus = !::input.isInitialized || ime
+        val cursor = if (::input.isInitialized) input.selectionStart.coerceIn(0, text.length) else 0
+        val first = if (::list.isInitialized) list.firstVisiblePosition else 0
+        val top = if (::list.isInitialized) list.getChildAt(0)?.top ?: 0 else 0
         icons = mutableMapOf()
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE); clipChildren = false }
         val bar = FrameLayout(this).apply { setBackgroundColor(Color.WHITE); elevation = Design.pxF(context, 5f) }
@@ -103,7 +132,7 @@ internal class SearchActivity : SearchPage() {
         bar.place(field, 15, 21, 945, 78)
         bar.place(button("search_bar_left_icon", android.R.drawable.ic_menu_search, "搜索") { keyboard(true) }, 30, 22, 60, 75)
         val clear = button("text_clear_btn", android.R.drawable.ic_menu_close_clear_cancel, "清除") { input.setText(""); keyboard(true) }
-        val voice = button("voice_normal", android.R.drawable.ic_btn_speak_now, "语音搜索") { dictate() }
+        val voice = button("voice_normal", android.R.drawable.ic_btn_speak_now, "语音搜索") { dictation.tap() }
         // TextField rebinds its generic nine-patch when an asynchronous theme arrives.
         // The search bar owns its own field background and cannot inherit that padding.
         input = object : TextField(this) {
@@ -118,6 +147,7 @@ internal class SearchActivity : SearchPage() {
             }
         }.apply {
             background = null; setPadding(0,0,0,0); minHeight = 0; gravity = Gravity.CENTER_VERTICAL
+            contentDescription = "搜索框"
             hint = "搜索本机和在线内容"; setHintTextColor(0x26000000); setTextColor(0xff333333.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_PX, Design.textPx(context, 37.5f))
             isSingleLine = true
@@ -143,15 +173,25 @@ internal class SearchActivity : SearchPage() {
         options = button("blank_option_btn", android.R.drawable.ic_menu_preferences, "搜索设置") { launch(settingIntent("search.settings")) }
         body.addView(options, FrameLayout.LayoutParams(p(150), p(150), Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM).apply { bottomMargin = p(105) })
         root.addView(body, -1, -1)
+        // Rebinding a theme must not cancel speech or collapse an expanded group.
+        input.setText(text); input.setSelection(cursor)
+        fun buttons() {
+            val empty = input.length() == 0
+            clear.visibility = if (empty) View.GONE else View.VISIBLE
+            voice.visibility = if (hasVoice && empty) View.VISIBLE else View.GONE
+            input.layoutParams.width = p(if (hasVoice || !empty) 765 else 855)
+            input.requestLayout()
+            updateOptions()
+        }
+        buttons()
         input.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun afterTextChanged(t: Editable) {
-                clear.visibility = if (t.isEmpty()) View.GONE else View.VISIBLE
-                voice.visibility = if (hasVoice && t.isEmpty()) View.VISIBLE else View.GONE
-                input.layoutParams.width = p(if (hasVoice || t.isNotEmpty()) 765 else 855)
-                input.requestLayout()
-                expanded.clear(); entries.clear(); adapter.notifyDataSetChanged(); updateOptions()
+                dictation.cancel()
+                buttons()
+                restoreScroll = null
+                expanded.clear(); entries.clear(); adapter.notifyDataSetChanged()
                 session?.search(t.toString())
             }
         })
@@ -161,8 +201,12 @@ internal class SearchActivity : SearchPage() {
                 0, insets.getInsets(WindowInsets.Type.ime()).bottom)
             updateOptions(); insets
         }
+        // ListView entries include Views owned by the previous window hierarchy.
+        // Detach them before the new list lays out, then rebind from the session.
+        entries.clear()
         setContentView(root)
-        input.setText(text); input.setSelection(input.length())
+        session?.search(text)
+        if (first > 0 || top != 0) restoreScroll = first to top
         if (focus) keyboard(true)
     }
     private fun updateOptions() { options.visibility = if (!ime && input.text.isNullOrBlank()) View.VISIBLE else View.GONE }
@@ -180,10 +224,13 @@ internal class SearchActivity : SearchPage() {
                 val apps = FrameLayout(this)
                 hits.take(5).forEachIndexed { i, hit ->
                     val entry = hit.item
-                    val cell = LinearLayout(this).apply {
-                        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-                        addView(icon(entry), p(108), p(108))
-                        addView(label(entry.title, 30f).apply { gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL; isSingleLine = true; ellipsize = TextUtils.TruncateAt.END }, -1, p(58))
+                    val cell = FrameLayout(this).apply {
+                        addView(icon(entry), FrameLayout.LayoutParams(p(108), p(108), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+                        addView(label(entry.title, 30f).apply {
+                            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                            isSingleLine = true
+                            ellipsize = TextUtils.TruncateAt.END
+                        }, -1, -1)
                         setOnClickListener { launch(entry.intent, entry) }
                     }
                     apps.place(cell, 45 + 207 * i, 60, 162, 166)
@@ -195,9 +242,11 @@ internal class SearchActivity : SearchPage() {
             for ((src, group) in hits.groupBy { it.item.source }) {
                 entries.add(src)
                 entries.addAll(if (src in expanded) group else group.take(5))
-                if (src !in expanded && group.size > 5) entries.add(label("查看更多", 30f, 0xff5c89f2.toInt()).apply {
-                    typeface = Fonts.typeface(context, Fonts.WEIGHT_BOLD)
-                    gravity = Gravity.CENTER; layoutParams = AbsListView.LayoutParams(-1, p(100))
+                if (src !in expanded && group.size > 5) entries.add(FrameLayout(this).apply {
+                    layoutParams = AbsListView.LayoutParams(-1, p(100))
+                    addView(label("查看更多", 30f, 0xff5c89f2.toInt()).apply {
+                        typeface = Fonts.typeface(context, Fonts.WEIGHT_BOLD)
+                    }, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
                     setOnClickListener { expanded.add(src); display(prefs, hits, recent, done) }
                 })
             }
@@ -206,10 +255,16 @@ internal class SearchActivity : SearchPage() {
             })
         }
         adapter.notifyDataSetChanged()
+        if (done) {
+            restoreScroll?.let { (first, top) ->
+                if (first in entries.indices) list.setSelectionFromTop(first, top)
+            }
+            restoreScroll = null
+        }
     }
     private fun showRecent(rows: List<Entry>) {
         val group = FrameLayout(this)
-        group.place(label("搜索历史", 35f, 0xffb2b2b2.toInt()), 60, 79, 800, 47)
+        group.place(label("搜索历史", 35f, 0xffb2b2b2.toInt()), 60, 79, 140, 47)
         group.place(button("clear_history_btn", android.R.drawable.ic_menu_delete, "确认要清空历史记录？") {
             confirmClear(null)
         }, 960, 65, 75, 75)
@@ -317,33 +372,10 @@ internal class SearchActivity : SearchPage() {
         view.setOnClickListener { launch(row.intent, row) }
         return view
     }
-    private fun dictate() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 47); return
-        }
-        try {
-            recognizer?.destroy()
-            val speech = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
-            recognizer = speech
-            speech.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(b: Bundle?) { tip("请说话") }
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rms: Float) {}
-                override fun onBufferReceived(data: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onError(error: Int) { if (!isDestroyed) tip("语音识别不可用") }
-                override fun onResults(results: Bundle) {
-                    results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.take(64)?.let { input.setText(it); input.setSelection(input.length()) }
-                }
-                override fun onPartialResults(result: Bundle?) {}
-                override fun onEvent(event: Int, b: Bundle?) {}
-            })
-            speech.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true))
-        } catch (_: RuntimeException) { tip("语音识别不可用") }
-    }
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, permissions, grants)
-        if (code == 47 && grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) dictate()
+        if (code != 47) return
+        val allowed = grants.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        if (session == null) voicePermission = allowed else dictation.permission(allowed)
     }
 }
