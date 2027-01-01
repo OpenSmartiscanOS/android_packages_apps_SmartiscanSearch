@@ -20,6 +20,12 @@ import org.smartiscan.ui.app.MenuDialog
 import org.smartiscan.ui.widget.SwitchButton
 import org.smartiscan.ui.widget.TextField
 
+// A11 recommend_app_size is 105 design pixels and recommend_application is bold.
+internal object AppSuggestionStyle {
+    const val ICON_SIZE = 105
+    const val TITLE_WEIGHT = Fonts.WEIGHT_BOLD
+}
+
 internal class SearchActivity : SearchPage() {
     private lateinit var input: TextField
     private lateinit var list: ListView
@@ -225,8 +231,9 @@ internal class SearchActivity : SearchPage() {
                 hits.take(5).forEachIndexed { i, hit ->
                     val entry = hit.item
                     val cell = FrameLayout(this).apply {
-                        addView(icon(entry), FrameLayout.LayoutParams(p(108), p(108), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+                        addView(icon(entry), FrameLayout.LayoutParams(p(AppSuggestionStyle.ICON_SIZE), p(AppSuggestionStyle.ICON_SIZE), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
                         addView(label(entry.title, 30f).apply {
+                            typeface = Fonts.typeface(context, AppSuggestionStyle.TITLE_WEIGHT)
                             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                             isSingleLine = true
                             ellipsize = TextUtils.TruncateAt.END
