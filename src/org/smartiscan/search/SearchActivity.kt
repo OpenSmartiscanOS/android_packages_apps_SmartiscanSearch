@@ -26,6 +26,15 @@ internal object AppSuggestionStyle {
     const val TITLE_WEIGHT = Fonts.WEIGHT_BOLD
 }
 
+// A11 SearchBar uses BarsHelper's title-bar shadow and divider below its 120px bar.
+internal object SearchBarStyle {
+    const val HEIGHT = 120
+    const val SHADOW_HEIGHT = 35
+    const val DIVIDER_HEIGHT = 1.675f
+    const val DRAW_ORDER_ELEVATION = 0.1f
+    const val FALLBACK_SHADOW_ELEVATION = 5f
+}
+
 internal class SearchActivity : SearchPage() {
     private lateinit var input: TextField
     private lateinit var list: ListView
@@ -133,7 +142,7 @@ internal class SearchActivity : SearchPage() {
         val top = if (::list.isInitialized) list.getChildAt(0)?.top ?: 0 else 0
         icons = mutableMapOf()
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE); clipChildren = false }
-        val bar = FrameLayout(this).apply { setBackgroundColor(Color.WHITE); elevation = Design.pxF(context, 5f) }
+        val bar = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
         val field = View(this).apply { background = image("search_field") ?: round(0xfff5f5f5.toInt(), 39); setPadding(0,0,0,0) }
         bar.place(field, 15, 21, 945, 78)
         bar.place(button("search_bar_left_icon", android.R.drawable.ic_menu_search, "搜索") { keyboard(true) }, 30, 22, 60, 75)
@@ -166,7 +175,8 @@ internal class SearchActivity : SearchPage() {
         bar.place(clear, 885, 22, 75, 75)
         bar.place(voice, 885, 22, 75, 75)
         bar.place(button("standard_icon_cancel", android.R.drawable.ic_menu_close_clear_cancel, "取消") { finish() }, 975, 15, 90, 90)
-        root.addView(bar, -1, p(120))
+        attachBarShadow(bar)
+        root.addView(bar, -1, p(SearchBarStyle.HEIGHT))
         val body = FrameLayout(this)
         list = ListView(this).apply {
             divider = null; isVerticalScrollBarEnabled = false; adapter = this@SearchActivity.adapter
@@ -214,6 +224,32 @@ internal class SearchActivity : SearchPage() {
         session?.search(text)
         if (first > 0 || top != 0) restoreScroll = first to top
         if (focus) keyboard(true)
+    }
+    private fun attachBarShadow(bar: FrameLayout) {
+        val shadow = tm.getDrawable("widget.titlebar.shadow")
+        val divider = tm.getDrawable("widget.titlebar.divider")
+        if (shadow == null || divider == null) {
+            bar.elevation = Design.pxF(this, SearchBarStyle.FALLBACK_SHADOW_ELEVATION)
+            return
+        }
+        bar.clipChildren = false
+        bar.clipToPadding = false
+        val shadowView = View(this).apply {
+            background = shadow
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val dividerView = View(this).apply {
+            background = divider
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        bar.addView(shadowView, FrameLayout.LayoutParams(-1, p(SearchBarStyle.SHADOW_HEIGHT)))
+        bar.addView(dividerView, FrameLayout.LayoutParams(-1, Design.pxSize(this, SearchBarStyle.DIVIDER_HEIGHT)))
+        // The small physical-pixel elevation keeps these children above the following body.
+        bar.elevation = SearchBarStyle.DRAW_ORDER_ELEVATION
+        bar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            shadowView.translationY = bar.height.toFloat()
+            dividerView.translationY = bar.height.toFloat()
+        }
     }
     private fun updateOptions() { options.visibility = if (!ime && input.text.isNullOrBlank()) View.VISIBLE else View.GONE }
     private fun launch(target: Intent, row: Entry? = null) {
