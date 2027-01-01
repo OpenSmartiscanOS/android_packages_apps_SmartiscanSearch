@@ -7,8 +7,8 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 
-internal class LocalSpeech(context: Context) : VoiceInput.Engine {
-    private val speech = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+internal class LocalSpeech(private val speech: SpeechRecognizer) : VoiceInput.Engine {
+    constructor(context: Context) : this(SpeechRecognizer.createOnDeviceSpeechRecognizer(context))
 
     override fun listen(onReady: () -> Unit, complete: (String?) -> Unit) {
         speech.setRecognitionListener(object : RecognitionListener {

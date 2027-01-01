@@ -67,4 +67,30 @@ class VoiceInputTest {
         voice.service(true); voice.tap(); engines.single().finish("a".repeat(63) + "😀")
         assertEquals("a".repeat(63), outcomes.single())
     }
+
+    @Test fun disappearanceCancelsPermissionRequest() {
+        voice.service(true); granted = false; voice.tap()
+        voice.service(false); granted = true; voice.permission(true)
+        assertTrue(engines.isEmpty())
+        assertEquals(listOf("request", "UNAVAILABLE"), outcomes)
+    }
+    @Test fun permissionResultChecksActualGrant() {
+        voice.service(true); granted = false; voice.tap(); voice.permission(true)
+        assertTrue(engines.isEmpty())
+        assertEquals(listOf("request", "PERMISSION"), outcomes)
+    }
+    @Test fun synchronousFailureClosesEngine() {
+        var closed = 0
+        val failing = VoiceInput({ true }, {}, {
+            object : VoiceInput.Engine {
+                override fun listen(onReady: () -> Unit, complete: (String?) -> Unit) {
+                    throw IllegalStateException("synthetic recognizer failure")
+                }
+                override fun close() { closed++ }
+            }
+        }, {}, {}, { outcomes += it?.name ?: "typing" })
+        failing.service(true); failing.tap()
+        assertEquals(1, closed)
+        assertEquals(listOf("UNAVAILABLE"), outcomes)
+    }
 }
